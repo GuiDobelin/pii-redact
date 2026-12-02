@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pii-redact"
+version = "0.1.0"
+description = "Redact personal data (emails, phones, IBANs, tax IDs, cards) in EN/PT/ES/DE text with checksum validation"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "GuiDobelin" }]
+keywords = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+pii-redact = "pii_redact.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/GuiDobelin/pii-redact"
+Issues = "https://github.com/GuiDobelin/pii-redact/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pii_redact"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
