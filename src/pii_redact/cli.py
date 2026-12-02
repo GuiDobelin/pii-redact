@@ -2,12 +2,13 @@
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -140,11 +141,23 @@ def cmd_redact(args: argparse.Namespace) -> int:
         out.flush()
         return 0
 
-    target: Path = args.output
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent or ".")
+    # Write through symlinks: replacing the link itself would leave the real file unredacted.
+    target = Path(os.path.realpath(args.output))
+    try:
+        _write_atomic(target, lambda out: _redact_all(redactor, names, out, flush=False))
+    except OSError as exc:
+        raise CliError(f"{exc.filename or target}: {exc.strerror or exc}") from None
+    return 0
+
+
+def _write_atomic(target: Path, write: Callable[[TextIO], None]) -> None:
+    """Write to a temp file next to ``target`` and move it into place only on success."""
+    if target.is_dir():
+        raise IsADirectoryError(errno.EISDIR, "Is a directory", str(target))
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
         with open(fd, "w", **ENCODING, newline="") as out:
-            _redact_all(redactor, names, out, flush=False)
+            write(out)
         if target.exists():
             shutil.copymode(target, tmp)
         else:
@@ -156,7 +169,6 @@ def cmd_redact(args: argparse.Namespace) -> int:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    return 0
 
 
 def _redact_all(redactor: Redactor, names: list[str], out: TextIO, *, flush: bool) -> None:
@@ -175,6 +187,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
     out = _std(sys.stdout)
     for name in _inputs(args.files):
         label = "<stdin>" if name == "-" else name
+        # Undecodable bytes in a file name would make the JSON output invalid UTF-8.
+        json_label = label.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         try:
             with _open_text(name) as handle:
                 for lineno, line in enumerate(handle, 1):
@@ -182,7 +196,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                         found += 1
                         if args.json:
                             record = {
-                                "file": label,
+                                "file": json_label,
                                 "line": lineno,
                                 "column": m.start + 1,
                                 "kind": m.kind,
@@ -196,6 +210,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
                             out.write(f"{label}:{lineno}:{m.start + 1}: {m.kind}{value}\n")
         except CliError as exc:
             print(f"pii-redact: {exc}", file=sys.stderr)
+            errors += 1
+        except OSError as exc:
+            print(f"pii-redact: {label}: {exc.strerror or exc}", file=sys.stderr)
             errors += 1
     if not args.json:
         out.flush()
