@@ -149,3 +149,39 @@ def test_readme_example_matches_real_output(capsys):
     shown = shown.split("```", 1)[0]
     assert main(["redact", str(root / "examples" / "support-ticket.txt")]) == 0
     assert capsys.readouterr().out == shown
+
+
+@pytest.mark.parametrize("dest", ["missing/out.txt", "."])
+def test_bad_output_path_is_a_clean_error(sample, tmp_path, monkeypatch, capsys, dest):
+    monkeypatch.chdir(tmp_path)
+    assert main(["redact", str(sample), "-o", dest]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("pii-redact: ") and "Traceback" not in err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.txt"]
+
+
+def test_output_writes_through_symlink(sample, tmp_path):
+    link = tmp_path / "link.txt"
+    link.symlink_to(sample)
+    assert main(["redact", str(link), "-o", str(link)]) == 0
+    assert link.is_symlink()
+    assert "[EMAIL]" in sample.read_text(encoding="utf-8")
+
+
+def test_scan_read_error_is_reported_per_file(sample, tmp_path, capsys):
+    assert main(["scan", str(tmp_path), str(sample)]) == 2
+    captured = capsys.readouterr()
+    assert str(tmp_path) in captured.err
+    assert "email" in captured.out
+
+
+def test_scan_json_with_undecodable_file_name(tmp_path, capsys):
+    name = os.fsdecode(b"caf\xe9.txt")
+    try:
+        (tmp_path / name).write_text("a@example.org\n", encoding="utf-8")
+    except (OSError, UnicodeEncodeError):
+        pytest.skip("file system does not allow undecodable names")
+    assert main(["scan", "--json", str(tmp_path / name)]) == 1
+    line = capsys.readouterr().out.strip()
+    assert json.loads(line)["file"].endswith("caf�.txt")
+    line.encode("utf-8")  # no lone surrogates left
