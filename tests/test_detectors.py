@@ -126,3 +126,26 @@ def test_kinds_constant_matches_detectors():
 
 def kinds_of(detectors):
     return {d.kind for d in detectors}
+
+
+def test_rejected_candidate_does_not_hide_a_valid_one():
+    # The phone pattern first grabs too many groups; the real number must still be found.
+    found = kinds("tel +55 11 91234-5678 529.982.247-25")
+    assert found == [("phone", "+55 11 91234-5678"), ("br_cpf", "529.982.247-25")]
+
+
+@pytest.mark.parametrize("email", ["joão@example.com", "müller@firma.de", "info@müller.de"])
+def test_non_ascii_emails(email):
+    assert kinds(f"write to {email}.") == [("email", email)]
+
+
+def test_lowercase_iban():
+    assert kinds("iban de89 3704 0044 0532 0130 00") == [("iban", "de89 3704 0044 0532 0130 00")]
+
+
+def test_lowercase_nino_lookalike_is_ignored():
+    assert kinds("me 12 34 56 a") == []
+
+
+def test_non_ascii_digits_are_not_phone_numbers():
+    assert kinds("+٥٥ ١١ ٩١٢٣٤-٥٦٧٨") == []

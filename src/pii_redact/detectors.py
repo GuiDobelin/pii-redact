@@ -41,10 +41,16 @@ class Detector:
     description: str
 
     def finditer(self, text: str) -> Iterator[Match]:
-        for m in self.pattern.finditer(text):
+        pos = 0
+        while (m := self.pattern.search(text, pos)) is not None:
             end = self.validate(m)
-            if end is not None:
-                yield Match(self.kind, m.start(), end, text[m.start() : end])
+            if end is None:
+                # A rejected candidate may hide a valid one that starts inside it
+                # ("+55 11 91234-5678 529" is too long for a phone, "+55 11 ..." is not).
+                pos = m.start() + 1
+                continue
+            yield Match(self.kind, m.start(), end, text[m.start() : end])
+            pos = max(end, m.start() + 1)
 
 
 def _alnum(value: str) -> str:
@@ -64,7 +70,7 @@ def _validate_iban(m: re.Match[str]) -> int | None:
     # The pattern is greedy over 4-character groups, so it may swallow a following uppercase
     # word ("DE89 3704 0044 0532 0130 00 BIC"). Cut it to the country's IBAN length first.
     raw = m.group()
-    expected = checksums.IBAN_LENGTHS.get(raw[:2])
+    expected = checksums.IBAN_LENGTHS.get(raw[:2].upper())
     if expected is None:
         return m.end() if checksums.iban(_alnum(raw)) else None
     count = 0
@@ -90,16 +96,24 @@ def _validate_card(m: re.Match[str]) -> int | None:
     return m.end() if checksums.luhn(digits) else None
 
 
+def _phone_ok(raw: str) -> bool:
+    return (
+        8 <= sum(ch.isdigit() for ch in raw) <= 15
+        and raw.count("(") == raw.count(")")
+        and not re.search(r"[ .()/-]{3,}|[.-]{2,}", raw)
+    )
+
+
 def _validate_phone(m: re.Match[str]) -> int | None:
+    # The groups are greedy and may run into a following number; drop trailing
+    # space-separated groups until what is left looks like one phone number.
     raw = m.group()
-    digits = sum(ch.isdigit() for ch in raw)
-    if not 8 <= digits <= 15:
-        return None
-    if raw.count("(") != raw.count(")"):
-        return None
-    if re.search(r"[ .()/-]{3,}|[.-]{2,}", raw):
-        return None
-    return m.end()
+    while not _phone_ok(raw):
+        cut = raw.rfind(" ")
+        if cut <= 0:
+            return None
+        raw = raw[:cut].rstrip(" ")
+    return m.start() + len(raw)
 
 
 def _validate_email(m: re.Match[str]) -> int | None:
@@ -127,8 +141,10 @@ _PHONE = (
 )
 
 
-def _compile(body: str, flags: int = 0) -> re.Pattern[str]:
-    return re.compile(_START + "(?:" + body + ")" + _END, flags)
+def _compile(body: str, flags: int = 0, start: str = _START) -> re.Pattern[str]:
+    # ``\d`` is Unicode-aware; identifiers only use ASCII digits.
+    body = body.replace(r"\d", "[0-9]")
+    return re.compile(start + "(?:" + body + ")" + _END, flags)
 
 
 DETECTORS: tuple[Detector, ...] = (
@@ -137,8 +153,9 @@ DETECTORS: tuple[Detector, ...] = (
     Detector(
         "email",
         re.compile(
-            r"(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-            r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}(?![\w-])"
+            # Unicode letters are allowed in the local part and domain ("joão@müller.de").
+            r"(?<![\w.%+-])[\w.%+-]+@[^\W_](?:[\w-]*[^\W_])?"
+            r"(?:\.[^\W_](?:[\w-]*[^\W_])?)*\.[^\W\d_]{2,}(?![\w-])"
         ),
         _validate_email,
         frozenset({"en", "pt", "es", "de"}),
@@ -146,7 +163,7 @@ DETECTORS: tuple[Detector, ...] = (
     ),
     Detector(
         "iban",
-        _compile(r"[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?"),
+        _compile(r"[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?", re.IGNORECASE),
         _validate_iban,
         frozenset({"en", "pt", "es", "de"}),
         "IBAN bank account number (mod-97 checked)",
@@ -213,14 +230,15 @@ DETECTORS: tuple[Detector, ...] = (
     ),
     Detector(
         "uk_nino",
-        _compile(r"[A-Za-z]{2} ?\d{2} ?\d{2} ?\d{2} ?[A-Da-d]"),
+        # Uppercase only: lowercase hits are mostly English words ("me 12 34 56 a").
+        _compile(r"[A-Z]{2} ?\d{2} ?\d{2} ?\d{2} ?[A-D]"),
         _check(checksums.uk_nino),
         frozenset({"en"}),
         "UK National Insurance number",
     ),
     Detector(
         "phone",
-        re.compile(r"(?<![\w+])(?<!\d[.,/-])(?:" + _PHONE + ")" + _END),
+        _compile(_PHONE, start=r"(?<![\w+])(?<!\d[.,/-])"),
         _validate_phone,
         frozenset({"en", "pt", "es", "de"}),
         "Phone number (international or common national formats)",
